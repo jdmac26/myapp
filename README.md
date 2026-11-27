@@ -16,64 +16,44 @@ For help getting started with Flutter, view our
 samples, guidance on mobile development, and a full API reference.
 
 ```
-<xsl:stylesheet version="1.0"
-    xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
-    xmlns:fo="http://www.w3.org/1999/XSL/Format"
-    xmlns:xalan="http://xml.apache.org/xalan"
-    extension-element-prefixes="xalan">
-
-  <xsl:template name="build-toc">
-    <!-- Your existing for-each, plus an xsl:sort, writing <e> instead of the row -->
-    <xsl:variable name="toc-rtf">
-      <xsl:for-each select="ELEM[FIRST-COND] | ELEM[SECOND-COND]">
-        <xsl:sort select="TITLE-XPATH" lang="en"/>
-
-        <!-- your existing vars go here as now -->
-        <xsl:variable name="title" select="TITLE-XPATH"/>
-        <xsl:variable name="isPrimary" select="boolean(self::ELEM[FIRST-COND])"/>
-
-        <e id="{@id}" title="{$title}">
-          <xsl:choose>
-            <xsl:when test="$isPrimary">
-              <xsl:attribute name="type">p</xsl:attribute>
-              <xsl:attribute name="seq">
-                <xsl:number level="any" count="ELEM[FIRST-COND]"/>
-              </xsl:attribute>
-            </xsl:when>
-            <xsl:otherwise>
-              <xsl:attribute name="type">s</xsl:attribute>
-              <!-- any second-selection-only vars, e.g. page -->
-            </xsl:otherwise>
-          </xsl:choose>
-        </e>
-      </xsl:for-each>
-    </xsl:variable>
-    <xsl:variable name="all" select="xalan:nodeset($toc-rtf)/e"/>
-
-    <!-- Output loop: second-selection entries that sort before all first-selection entries -->
-    <xsl:apply-templates mode="toc"
-        select="$all[@type='s'][not(preceding-sibling::e[@type='p'])]"/>
-
-    <!-- each first-selection entry in ToC order, followed by the
-         second-selection entries placed after it -->
-    <xsl:for-each select="$all[@type='p']">
-      <xsl:sort select="@seq" data-type="number"/>
-      <xsl:variable name="seq" select="number(@seq)"/>
-      <xsl:apply-templates select="." mode="toc"/>
-      <xsl:apply-templates mode="toc"
-          select="$all[@type='s']
-                      [preceding-sibling::e[@type='p'][@seq = $seq]]
-                      [not(preceding-sibling::e[@type='p'][@seq &gt; $seq])]"/>
+<xsl:template name="build-toc">
+  <!-- 1. Your existing for-each, sorted by title, building the node-set -->
+  <xsl:variable name="toc-rtf">
+    <xsl:for-each select="ELEM[FIRST-COND] | ELEM[SECOND-COND]">
+      <xsl:sort select="TITLE-XPATH" lang="en"/>
+      <!-- your existing vars here -->
+      <e id="{@id}" title="{TITLE-XPATH}">
+        <xsl:choose>
+          <xsl:when test="self::ELEM[FIRST-COND]">
+            <xsl:attribute name="type">p</xsl:attribute>
+            <xsl:attribute name="seq">
+              <xsl:number level="any" count="ELEM[FIRST-COND]"/>
+            </xsl:attribute>
+          </xsl:when>
+          <xsl:otherwise>
+            <xsl:attribute name="type">s</xsl:attribute>
+          </xsl:otherwise>
+        </xsl:choose>
+      </e>
     </xsl:for-each>
-  </xsl:template>
+  </xsl:variable>
 
-  <!-- Your table row, built from the attributes -->
-  <xsl:template match="e" mode="toc">
+  <!-- 2. One loop, sorted into final order, row written once -->
+  <xsl:for-each select="xalan:nodeset($toc-rtf)/e">
+    <!-- first-selection: own seq. second-selection: seq of the first-selection
+         entry it follows (highest seq sorting before it alphabetically), or 0 -->
+    <xsl:sort data-type="number" select="sum(
+        self::e[@type='p']/@seq
+      | self::e[@type='s']/preceding-sibling::e[@type='p']
+          [not(current()/preceding-sibling::e[@type='p']/@seq &gt; @seq)]/@seq)"/>
+    <xsl:sort select="@type"/>              <!-- 'p' before 's' in the same slot -->
+    <xsl:sort select="@title" lang="en"/>   <!-- several 's' in one slot: alphabetical -->
+
     <fo:table-row>
       <fo:table-cell><fo:block><xsl:value-of select="@title"/></fo:block></fo:table-cell>
       <fo:table-cell><fo:block><fo:page-number-citation ref-id="{@id}"/></fo:block></fo:table-cell>
     </fo:table-row>
-  </xsl:template>
-</xsl:stylesheet>
+  </xsl:for-each>
+</xsl:template>
 
 ```
