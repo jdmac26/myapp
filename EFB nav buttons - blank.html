@@ -314,7 +314,8 @@ dialog::backdrop{background:rgba(15,23,42,.4)}
     <div class="keys">
       <span><kbd>Ctrl</kbd> <kbd>K</kbd></span><span>Search commands, buttons and pages</span>
       <span><kbd>E</kbd> / <kbd>T</kbd></span><span>Edit mode / Test mode</span>
-      <span><kbd>←</kbd> <kbd>→</kbd></span><span>Previous / next page</span>
+      <span><kbd>←</kbd> <kbd>→</kbd> or scroll wheel</span><span>Previous / next page</span>
+      <span><kbd>Ctrl</kbd> + scroll wheel</span><span>Zoom</span>
       <span><kbd>+</kbd> <kbd>−</kbd> <kbd>0</kbd></span><span>Zoom in, out, fit</span>
       <span><kbd>Alt</kbd> <kbd>↑</kbd> <kbd>↓</kbd></span><span>Move the selected button</span>
       <span><kbd>Ctrl</kbd> <kbd>D</kbd></span><span>Duplicate the selected button</span>
@@ -551,7 +552,8 @@ const NavEngine = (() => {
   /* ---------- targets ---------- */
   function resolve(S, n, marks) {
     const warnings = [];
-    const res = S.buttons.map((b) => {
+    const hits = []; // matched bookmark per button, for section ranges
+    const res = S.buttons.map((b, i) => {
       const label = b.label || '(no label)';
       if (b.type === 'page') {
         const p = parseInt(b.value, 10) - 1;
@@ -563,11 +565,12 @@ const NavEngine = (() => {
         if (!hit) { warnings.push(`“${label}”: no bookmark matching “${b.value || ''}”.`); return null; }
         if (hit.title.trim().toLowerCase() !== (b.value || '').trim().toLowerCase())
           warnings.push(`“${label}”: no exact bookmark “${b.value}”, using “${hit.title}” (page ${hit.page + 1}).`);
+        hits[i] = hit;
         return hit.page;
       }
       return b.type; // next prev first last
     });
-    return { res, warnings };
+    return { res, warnings, ranges: sectionRanges(res, hits, marks, n) };
   }
 
   function targetFor(t, p, n) {
@@ -578,11 +581,37 @@ const NavEngine = (() => {
     return t;
   }
 
-  function activeFlags(res, p) {
-    const starts = [...new Set(res.filter((t) => typeof t === 'number'))].sort((a, b) => a - b);
-    let cur = null;
-    for (const s of starts) if (s <= p) cur = s;
-    return res.map((t) => typeof t === 'number' && t === cur);
+  /* Where each button's section starts and ends, for the current-section highlight.
+     A bookmark button's section runs until the next bookmark at the same or a
+     higher level of the PDF's bookmark list, so it ends where that section ends,
+     even if no button points at the next section. A page-number button's
+     section runs until the next page that starts a top-level bookmark or that
+     another button points to. */
+  function sectionRanges(res, hits, marks, n) {
+    const valid = marks.filter((m) => m.page !== null);
+    const topStarts = valid.filter((m) => m.level === 0).map((m) => m.page);
+    return res.map((t, i) => {
+      if (typeof t !== 'number') return null;
+      let end = n;
+      const hit = hits[i];
+      if (hit) {
+        const k = marks.indexOf(hit);
+        for (let j = k + 1; j < marks.length; j++) {
+          const m = marks[j];
+          if (m.page !== null && m.level <= hit.level && m.page > t) { end = m.page; break; }
+        }
+      } else {
+        for (const s of [...topStarts, ...res.filter((x) => typeof x === 'number')]) if (s > t && s < end) end = s;
+      }
+      return [t, end];
+    });
+  }
+
+  function activeFlags(ranges, p) {
+    // the button whose section contains this page; if sections overlap, the one that started latest
+    let best = -1;
+    ranges.forEach((r) => { if (r && r[0] <= p && p < r[1] && r[0] > best) best = r[0]; });
+    return ranges.map((r) => !!r && best >= 0 && r[0] === best && p < r[1]);
   }
 
   const SIDES = ['left', 'right', 'top', 'bottom'];
@@ -672,7 +701,7 @@ const NavEngine = (() => {
     const pages = doc.getPages();
     const n = pages.length;
     const marks = bookmarks(doc);
-    const { res, warnings } = resolve(S, n, marks);
+    const { res, warnings, ranges } = resolve(S, n, marks);
     if (already) warnings.unshift('This file already had nav buttons added. A second set has been added on top.');
     const font = await doc.embedFont(o.StandardFonts.HelveticaBold);
     const C = S.colours;
@@ -702,7 +731,7 @@ const NavEngine = (() => {
       const fontKey = node.newFontDictionary(font.name, font.ref);
       const { bands, rects, overflow } = layout(S, W, H, used);
       if (overflow && !overflowWarned) { warnings.push('Not every button fits on the page. Make the buttons smaller or use fewer.'); overflowWarned = true; }
-      const act = S.highlight ? activeFlags(res, p) : res.map(() => false);
+      const act = S.highlight ? activeFlags(ranges, p) : res.map(() => false);
       const ops = [o.pushGraphicsState(), o.concatTransformationMatrix(...m)];
       ops.push(o.setFillingRgbColor(...hex(C.margin)));
       for (const [p0, q0, p1, q1] of bands) ops.push(o.rectangle(p0, q0, p1 - p0, q1 - q0), o.fill());
@@ -714,7 +743,7 @@ const NavEngine = (() => {
         const [bx, by, bw, bh] = rc;
         const tg = targetFor(res[i], p, n);
         // button position as fractions of the finished page, for the preview
-        meta[p].btns.push({ i, target: tg, x: (bx + used.left) / TW, y: (H + used.top - (by + bh)) / TH, w: bw / TW, h: bh / TH });
+        meta[p].btns.push({ i, target: tg, active: !!act[i], x: (bx + used.left) / TW, y: (H + used.top - (by + bh)) / TH, w: bw / TW, h: bh / TH });
         const tgt = targetFor(res[i], p, n);
         const own = (c) => (/^#[0-9a-f]{6}$/i.test(c || '') ? c : null), bt = S.buttons[i];
         const ring = act[i] && tgt !== null && S.activeStyle === 'outline';
@@ -1226,6 +1255,7 @@ async function draw() {
   if (my !== token || pn !== page) return;
   const cv = $('cv'); cv.width = off.width; cv.height = off.height; cv.style.width = vp.width + 'px'; cv.style.height = vp.height + 'px';
   cv.getContext('2d').drawImage(off, 0, 0);
+  if (pendingScroll) { const v = $('view'); v.scrollTop = pendingScroll === 'top' ? 0 : v.scrollHeight; pendingScroll = null; }
   const paper = $('paper'); paper.querySelectorAll('.hot,.orig').forEach((e) => e.remove());
   $('empty').hidden = true; paper.hidden = false;
   $('pgIn').value = pn + 1; $('pgIn').max = pdf.numPages; $('pgOf').textContent = `/ ${pdf.numPages}`;
@@ -1657,6 +1687,30 @@ $('zIn').addEventListener('click', () => setZoom(1.25));
 $('zOut').addEventListener('click', () => setZoom(0.8));
 $('zFit').addEventListener('click', () => setZoom(0));
 $('showOrig').addEventListener('change', draw);
+/* Mouse wheel: scroll down for the next page, up for the previous one.
+   When zoomed in, the wheel scrolls the page first and turns the page at the
+   top or bottom edge. Ctrl + wheel (or a trackpad pinch) zooms. */
+let wheelAcc = 0, wheelLock = 0, zoomLock = 0, pendingScroll = null;
+$('view').addEventListener('wheel', (e) => {
+  if (!pdf) return;
+  if (e.ctrlKey || e.metaKey) {
+    e.preventDefault();
+    if (Date.now() < zoomLock) return;
+    zoomLock = Date.now() + 70; setZoom(e.deltaY < 0 ? 1.1 : 1 / 1.1); return;
+  }
+  if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+  const v = $('view'), canScroll = v.scrollHeight > v.clientHeight + 2, down = e.deltaY > 0;
+  const atEdge = down ? v.scrollTop + v.clientHeight >= v.scrollHeight - 2 : v.scrollTop <= 0;
+  if (canScroll && !atEdge) { wheelAcc = 0; return; }
+  e.preventDefault();
+  if (Date.now() < wheelLock) return;
+  wheelAcc += e.deltaMode === 1 ? e.deltaY * 33 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
+  if (Math.abs(wheelAcc) < 50) return;
+  wheelAcc = 0; wheelLock = Date.now() + 260;
+  const before = page;
+  go(page + (down ? 1 : -1));
+  if (page !== before && canScroll) pendingScroll = down ? 'top' : 'bottom';
+}, { passive: false });
 const ro = new ResizeObserver(() => { clearTimeout(ro.t); ro.t = setTimeout(() => { if (!zoom) draw(); }, 120); });
 ro.observe($('view'));
 
